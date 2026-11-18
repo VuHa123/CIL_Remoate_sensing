@@ -616,6 +616,26 @@ if (lv.length) {
   children.push(p("Đang chạy."));
 }
 
+// Houston 2013 with the official GRSS DFC 2013 split (spatially disjoint train/test)
+const dfcRuns = loadRuns("houston_dfc_seed");
+if (dfcRuns.length) {
+  const rnd = DATASETS[0].runs;
+  const nS = DATASETS[0].paper.length;
+  sub += 1;
+  children.push(h2(`7.${sub}. Houston 2013: phép chia chính thức DFC (train/test tách rời về không gian)`));
+  children.push(p(`Bài báo chia train/test ngẫu nhiên theo pixel (180 mẫu/lớp), nên cửa sổ 11×11 của mẫu train và mẫu test chồng lên nhau. Để đo mức ảnh hưởng của việc này, chạy lại cùng cấu hình (preset paper, PCA 40, 6+3+3+3, K = 30) với bộ train/test chính thức của GRSS DFC 2013 (TRLabel/TSLabel, ${dfcRuns.length} seed). Hai cột cùng lấy từ một lần chạy, đánh giá bằng fc và NME; cột "ngẫu nhiên" là ${rnd.length} seed ở mục 7.1.`));
+  const col = (runs, s, ev) => runs.map((r) => r.sessions[s] && r.sessions[s][ev] && r.sessions[s][ev].OA).filter((x) => typeof x === "number");
+  const avgCol = (runs, ev) => runs.map((r) => mean(r.sessions.map((x) => x[ev].OA)));
+  const rows = [];
+  for (let s = 0; s < nS; s++) rows.push([sname(s), ms(col(rnd, s, "fc")), ms(col(dfcRuns, s, "fc")), ms(col(rnd, s, "nme")), ms(col(dfcRuns, s, "nme"))]);
+  rows.push(["Trung bình", ms(avgCol(rnd, "fc")), ms(avgCol(dfcRuns, "fc")), ms(avgCol(rnd, "nme")), ms(avgCol(dfcRuns, "nme"))]);
+  children.push(caption("Houston 2013: OA (%) theo session, chia ngẫu nhiên (như bài báo) và chia DFC chính thức", "không có trong bài báo — phân tích bổ sung"));
+  children.push(table(["Session", "Ngẫu nhiên, fc", "DFC, fc", "Ngẫu nhiên, NME", "DFC, NME"], rows,
+    [1.4, 1.8, 1.8, 1.8, 1.8], { rowFill: (ri) => (ri === nS ? "F2F2F2" : undefined) }));
+  const gap = (ev, s) => mean(col(dfcRuns, s, ev)) - mean(col(rnd, s, ev));
+  children.push(p(`Chênh lệch DFC − ngẫu nhiên: session base ${gap("fc", 0).toFixed(1)} điểm (fc), session cuối ${gap("fc", nS - 1).toFixed(1)} điểm (fc) và ${gap("nme", nS - 1).toFixed(1)} điểm (NME). Giá trị trong bảng là trung bình ± độ lệch chuẩn qua các seed; seed chỉ thay đổi khởi tạo và thứ tự batch vì phép chia DFC là cố định.`));
+}
+
 if (origRuns.length) {
   const r = origRuns[0];
   sub += 1;
@@ -625,6 +645,47 @@ if (origRuns.length) {
     r.sessions.map((s) => [sname(s.session), s.seen_classes, f2(s.OA), f2(s.AA), f2(s.Kappa), s.session ? f4(s.APD) : "–"]),
     [1.5, 1, 1.3, 1.3, 1.3, 1.3]));
   children.push(p("Cấu hình này khác bài báo về số lớp mỗi session, thứ tự lớp, dữ liệu đầu vào và phép chia; chỉ dùng để thấy hành vi của mã công khai."));
+}
+
+// 7.x: runs that were interrupted or are still running. Their finished sessions are
+// parsed from the log; they are NOT included in any average or table above.
+{
+  const SESS_RE = /session (\d+): OA ([\d.]+) AA ([\d.]+) Kappa ([\d.]+)(?: APD ([\d.]+))?/;
+  const parseLog = (f) => {
+    const out = [];
+    for (const line of fs.readFileSync(f, "latin1").split(/\r|\n/)) {
+      const m = line.match(SESS_RE);
+      if (m) out[+m[1]] = { s: +m[1], OA: +m[2], AA: +m[3], K: +m[4], APD: m[5] === undefined ? null : +m[5] };
+    }
+    return out.filter(Boolean);
+  };
+  const cands = [];
+  const NME_DIR = path.join(RESULTS, "eval_nme");
+  if (fs.existsSync(NME_DIR)) for (const f of fs.readdirSync(NME_DIR).filter((x) => x.endsWith(".log")).sort()) {
+    const ds = f.startsWith("augsburg") ? "Augsburg" : f.startsWith("muufl") ? "MUUFL" : "Houston";
+    cands.push({ label: `BiCM-Prompt, --eval nme, ${ds} seed ${f.match(/seed(\d+)/)[1]}`, log: path.join(NME_DIR, f) });
+  }
+  for (const f of fs.readdirSync(RESULTS).filter((x) => /^muufl_lidar_.*seed\d+\.log$/.test(x)).sort())
+    cands.push({ label: `BiCM-Prompt, MUUFL LiDAR ${f.replace(/^muufl_lidar_|_seed\d+\.log$/g, "")} seed ${f.match(/seed(\d+)/)[1]}`, log: path.join(RESULTS, f) });
+  const BL_LOGS = path.join(BASELINE_DIR, "logs");
+  if (fs.existsSync(BL_LOGS)) for (const f of fs.readdirSync(BL_LOGS).filter((x) => /^[a-z]+_adam_b32_[a-z]+_seed\d+\.log$/.test(x)).sort()) {
+    const [, m, ds, s] = f.match(/^([a-z]+)_adam_b32_([a-z]+)_seed(\d+)\.log$/);
+    cands.push({ label: `${m.toUpperCase()} (PyCIL, batch 32), ${ds} seed ${s}`, log: path.join(BL_LOGS, f),
+      json: path.join(BASELINE_DIR, `${m}_adam_e1_b32_${ds}_seed${s}.json`) });
+  }
+  const partial = cands
+    .filter((c) => !fs.existsSync(c.json || c.log.replace(/\.log$/, ".json")))
+    .map((c) => ({ ...c, sess: parseLog(c.log) }))
+    .filter((c) => c.sess.length);
+  if (partial.length) {
+    sub += 1;
+    children.push(h2(`7.${sub}. Lượt chưa hoàn tất (kết quả các session đã xong)`));
+    children.push(p("Các lượt dưới đây bị dừng giữa chừng hoặc đang chạy; số liệu lấy từ log của những session đã chạy xong. Chúng chưa được tính vào bất kỳ bảng trung bình nào ở trên và sẽ tự chuyển vào các bảng chính khi lượt chạy hoàn tất."));
+    children.push(caption("Kết quả từng session của các lượt chưa hoàn tất", "chưa đủ session để đối chiếu Table IV"));
+    children.push(table(["Lượt chạy", "Session", "OA", "AA", "Kappa", "APD"],
+      partial.flatMap((c) => c.sess.map((x) => [c.label, sname(x.s), f2(x.OA), f2(x.AA), f2(x.K), x.s ? f4(x.APD) : "–"])),
+      [4, 1.3, 1.1, 1.1, 1.1, 1.1]));
+  }
 }
 
 // 7
