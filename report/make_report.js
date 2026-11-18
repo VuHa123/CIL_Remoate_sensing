@@ -723,8 +723,9 @@ children.push(bullet([b("Kết luận tạm thời: "), "mã công khai không p
 }
 // 8
 children.push(h1("9. Việc tiếp theo"));
-children.push(numbered("Hoàn tất seed 0 của sáu baseline trên cả ba bộ dữ liệu, sau đó chạy seed 1–2; kiểm tra riêng PodNet (kém bài báo rõ rệt trên Houston: chưng cất POD-spatial trên lưới token 11×11 và lr là nghi vấn)."));
-children.push(numbered("Chạy lại đánh giá NME ở mọi session và seed 1–2 cho biến thể LiDAR 2 kênh của MUUFL (đã tạm dừng để ưu tiên baseline)."));
+children.push(numbered("Chạy seed 1–2 cho sáu baseline trên cả ba bộ dữ liệu (seed 0 đã đủ 18/18 lượt) để có trung bình ± độ lệch chuẩn như phương pháp đề xuất."));
+children.push(numbered("Kiểm tra riêng BEEF trên Augsburg (giai đoạn mở rộng học lớp mới rất kém, độ chính xác train 12–29 %) và FOSTER (chỉ khớp bài báo khi đánh giá bằng NME)."));
+children.push(numbered("Mở rộng phân tích phép chia DFC (mục 7.5): chạy các baseline trên phép chia DFC của Houston để xem mức giảm OA khoảng 5 điểm có xảy ra với mọi phương pháp hay chỉ với BiCM-Prompt."));
 children.push(numbered("DualPrompt và Adam-adapter (Table V)."));
 children.push(numbered("Ablation thành phần (Table VI) và các phân tích khác: top-k, độ dài prompt, prompt đơn modality, dung lượng bộ nhớ, thứ tự lớp."));
 children.push(numbered("Thử nghiệm độ nhạy cho các giả định chưa rõ (lr/epoch session tăng dần, cách phân loại)."));
