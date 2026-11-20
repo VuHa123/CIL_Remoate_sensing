@@ -129,6 +129,10 @@ const baselineRun = (m, ds) => {
   const f = path.join(BASELINE_DIR, `${m}_adam_e1${BASELINE_TAG}_${ds}_seed${T4_SEED}.json`);
   return fs.existsSync(f) ? JSON.parse(fs.readFileSync(f)) : null;
 };
+const BASELINE_SEEDS = ["0", "1", "2"];
+const baselineRuns = (m, ds) => BASELINE_SEEDS
+  .map((sd) => path.join(BASELINE_DIR, `${m}_adam_e1${BASELINE_TAG}_${ds}_seed${sd}.json`))
+  .filter((f) => fs.existsSync(f)).map((f) => JSON.parse(fs.readFileSync(f)));
 const pilotSgd = fs.existsSync(path.join(BASELINE_DIR, "icarl_houston_seed0.json"))
   ? JSON.parse(fs.readFileSync(path.join(BASELINE_DIR, "icarl_houston_seed0.json"))) : null;
 
@@ -208,12 +212,12 @@ children.push(new Paragraph({
 children.push(p([i("BiCM-Prompt: Bidirectional Cross-Modal Prompt Tuning for Class-Incremental Learning on Multisource Remote Sensing Images")], { align: AlignmentType.CENTER }));
 children.push(p("Y. Zou, J. Qu, W. Dong, Y. Li — IEEE Transactions on Image Processing, vol. 35, 2026. DOI: 10.1109/TIP.2026.3706299", { align: AlignmentType.CENTER }));
 const done = DATASETS.filter((d) => d.runs.length).map((d) => `${d.title} (${d.runs.length} seed)`).join(", ");
-children.push(p(`Ngày cập nhật: ${new Date().toISOString().slice(0, 10)} — Phạm vi: phương pháp đề xuất ("Ours") trên ${done}; baseline PyCIL seed 0`, { align: AlignmentType.CENTER }));
+children.push(p(`Ngày cập nhật: ${new Date().toISOString().slice(0, 10)} — Phạm vi: phương pháp đề xuất ("Ours") trên ${done}; baseline PyCIL 3 seed`, { align: AlignmentType.CENTER }));
 
 // 1
 children.push(h1("1. Mục tiêu và phạm vi"));
 children.push(p("Mục tiêu là chạy lại toàn bộ quy trình của bài báo, từ dữ liệu gốc → tiền xử lý → huấn luyện tăng dần → đánh giá, bằng mã nguồn công khai của tác giả, sau đó so sánh với số liệu của bài báo."));
-children.push(p("Thứ tự thực hiện: (1) phương pháp đề xuất trên cả ba bộ dữ liệu của bài báo — dòng \"Ours\" của Table IV (đã xong, 3 seed); (2) sáu baseline có replay của Table IV qua PyCIL (đang chạy, seed 0 trước; mục 6); (3) DualPrompt và Adam-adapter (Table V); (4) ablation (Table VI) và các phân tích khác."));
+children.push(p("Thứ tự thực hiện: (1) phương pháp đề xuất trên cả ba bộ dữ liệu của bài báo — dòng \"Ours\" của Table IV (đã xong, 3 seed); (2) sáu baseline có replay của Table IV qua PyCIL (3 seed; mục 6); (3) DualPrompt và Adam-adapter (Table V); (4) ablation (Table VI) và các phân tích khác."));
 children.push(p([b("Cách đọc số bảng: "), "các bảng trong báo cáo được đánh số riêng (Bảng 1, 2, …). Cuối mỗi tiêu đề bảng có ghi trong ngoặc vuông bảng tương ứng của bài báo, hoặc \"không có trong bài báo\" nếu đó là phân tích bổ sung của người tái lập."]));
 
 // 2
@@ -314,19 +318,20 @@ const T4_HEAD = { houston: "Houston2013 (2 mẫu/lớp)", muufl: "MUUFL (3 mẫu
 const METRICS = ["APD", "OA", "AA", "K"];
 
 // cell value for the reproduction: kind = "main" (PyCIL "CNN"/fc; Ours: classifier of the code) or "nme"
+// mean over all available seeds (Ours: 3 seeds of section 7; baselines: BASELINE_SEEDS); c.sd = std, c.n = #seeds
 function reproCell(m, ds, s, kind = "main") {
-  let sess;
-  if (m === "ours") {
-    const r = dsByKey[ds].runs.find((x) => x.seed === T4_SEED);
-    sess = r && r.sessions[s];
-  } else {
-    const r = baselineRun(m, ds);
-    sess = r && r.sessions[s];
-  }
-  if (!sess) return null;
-  const src = kind === "nme" ? sess.nme : sess;
-  if (!src || src.OA === undefined || src.OA === null) return kind === "nme" ? P(null, null, null, null) : null;
-  return P(s === 0 ? null : (src.APD === undefined ? null : src.APD), src.OA, src.AA, src.Kappa);
+  const runs = m === "ours" ? dsByKey[ds].runs : baselineRuns(m, ds);
+  const sess = runs.map((r) => r.sessions[s]).filter(Boolean);
+  if (!sess.length) return null;
+  const srcs = sess.map((x) => (kind === "nme" ? x.nme : x)).filter((x) => x && x.OA !== undefined && x.OA !== null);
+  if (!srcs.length) return kind === "nme" ? P(null, null, null, null) : null;
+  const col = (k) => srcs.map((x) => x[k]).filter((v) => typeof v === "number");
+  const mv = (k) => { const a = col(k); return a.length ? mean(a) : null; };
+  const sv = (k) => { const a = col(k); return a.length > 1 ? std(a) : null; };
+  const c = P(s === 0 ? null : mv("APD"), mv("OA"), mv("AA"), mv("Kappa"));
+  c.sd = { APD: s === 0 ? null : sv("APD"), OA: sv("OA"), AA: sv("AA"), K: sv("Kappa") };
+  c.n = srcs.length;
+  return c;
 }
 const paperCell = (m, ds, s) => (PAPER_T4[m][ds][s] || null);
 const diffCell = (m, ds, s) => {
@@ -385,7 +390,11 @@ function t4Table(getCell, { params, signed = false, bold = true, missing = "…"
           let text;
           if (s >= nS || (k === "APD" && s === 0)) text = "-";
           else if (!c) text = missing;
-          else { const t = fmt(c[k], k); text = t === null ? "-" : t; }
+          else {
+            const t = fmt(c[k], k);
+            const e = c.sd && c.sd[k] !== null && c.sd[k] !== undefined ? ` ±${c.sd[k].toFixed(k === "APD" ? 4 : 2)}` : "";
+            text = t === null ? "-" : t + e;
+          }
           const isBest = bold && c && k !== "APD" && best[`${ds}${s}${k}`] !== undefined && c[k] === best[`${ds}${s}${k}`];
           cells.push(mk(text, w[3 + 4 * j + q], { bold: isBest, fill }));
         });
@@ -396,19 +405,20 @@ function t4Table(getCell, { params, signed = false, bold = true, missing = "…"
   return new Table({ width: { size: LAND_W, type: WidthType.DXA }, columnWidths: w, rows });
 }
 
-const nDone = T4_METHODS.filter((mm) => mm.key !== "ours").reduce((a, mm) => a + DS_KEYS.filter((ds) => baselineRun(mm.key, ds)).length, 0);
+const nDone = T4_METHODS.filter((mm) => mm.key !== "ours").reduce((a, mm) => a + DS_KEYS.reduce((x, ds) => x + baselineRuns(mm.key, ds).length, 0), 0);
+const nTotal = (T4_METHODS.length - 1) * DS_KEYS.length * BASELINE_SEEDS.length;
 children.push(h1("6. So sánh với Table IV và Table V: baseline và phương pháp đề xuất trên ba bộ dữ liệu"));
-children.push(p(`Bảng dưới đây có cùng bố cục với Table IV của bài báo: mỗi phương pháp một khối dòng (Base, Session1–3), mỗi bộ dữ liệu bốn cột APD / OA / AA / Kappa. Đây là kết quả tham chiếu với một seed (seed ${T4_SEED}) cho mọi phương pháp; phương pháp đề xuất đã có 3 seed (mục 7). Ô "…" là lần chạy chưa xong (hiện có ${nDone}/18 lần chạy baseline). Chữ đậm: giá trị cao nhất trong cột ở mỗi session (như bài báo, không đánh dấu APD).`));
+children.push(p(`Bảng dưới đây có cùng bố cục với Table IV của bài báo: mỗi phương pháp một khối dòng (Base, Session1–3), mỗi bộ dữ liệu bốn cột APD / OA / AA / Kappa. Mỗi ô là trung bình ± độ lệch chuẩn qua 3 seed (0, 1, 2) cho mọi phương pháp, cùng phép chia dữ liệu theo seed như phương pháp đề xuất (mục 7). Ô "…" là lần chạy chưa xong; ô chỉ có một giá trị (không có ±) là chưa đủ seed (hiện có ${nDone}/${nTotal} lần chạy baseline). Chữ đậm: giá trị cao nhất trong cột ở mỗi session (như bài báo, không đánh dấu APD).`));
 children.push(h2("6.1. Cách chạy các baseline"));
 children.push(bullet([b("Khung mã: "), "PyCIL (github.com/G-U-N/PyCIL, commit f3509b8, giấy phép MIT) — bài báo ghi các baseline được cài đặt trong PyCIL. Mã PyCIL giữ nguyên; script ", code("baselines/rs_pycil.py"), " nạp dữ liệu viễn thám, backbone và cách tính chỉ số vào PyCIL."]));
-children.push(bullet([b("Dữ liệu: "), "đúng các phép chia và thứ tự lớp đã dùng cho phương pháp đề xuất (data_<bộ>/paper_seed0)."]));
+children.push(bullet([b("Dữ liệu: "), "đúng các phép chia và thứ tự lớp đã dùng cho phương pháp đề xuất (data_<bộ>/paper_seed<seed>, seed 0–2); thứ tự lớp cố định theo bài báo, seed chỉ thay đổi phép chia train/test, khởi tạo và thứ tự batch."]));
 children.push(bullet([b("Backbone: "), "bài báo chỉ nói các baseline \"dùng chung kiến trúc ViT\". Tái lập dùng hai nhánh ViT giống BiCM-Prompt (chiều 128, 4 lớp, 4 head, mỗi nhánh một modality), bỏ prompt; đặc trưng = ghép trung bình token của hai nhánh (256 chiều). Số tham số ≈ 1,63M, ít hơn 2,445M của bài báo — bài báo không mô tả chi tiết nên không khớp được con số này."]));
 children.push(bullet([b("Bộ nhớ replay: "), "K = 30 / 33 / 35 chia đều cho các lớp đã học (2 / 3 / 5 mẫu/lớp ở session cuối), giống phương pháp đề xuất và đúng tiêu đề cột của Table IV."]));
 children.push(bullet([b("Optimizer: "), "bài báo không nêu siêu tham số của baseline. Mặc định của PyCIL (SGD, lr 0,1) được thiết kế cho CNN trên CIFAR và không hội tụ với ViT ở đây (bảng thử nghiệm bên dưới), nên mọi baseline dùng Adam, lr 1e-3, batch 32 — đúng cấu hình huấn luyện bài báo nêu (\"Adam optimizer, initial learning rate 0.001, batch size 32\") — với số epoch và lịch giảm lr mặc định của PyCIL cho từng phương pháp (lr ở session tăng dần được giảm theo đúng tỉ lệ PyCIL dùng)."]));
 children.push(bullet([b("Cách phân loại: "), "bảng chính dùng lớp fc (PyCIL gọi là \"CNN\"), là số PyCIL báo cáo mặc định; bảng NME trình bày riêng. Với FOSTER, PyCIL đánh giá mạng teacher (hai backbone) sau mỗi session; mạng student đã nén chỉ dùng từ session sau — giữ nguyên như PyCIL."]));
 children.push(bullet([b("Lỗi đã sửa (PodNet): "), "bản đầu của script chỉ quy đổi lr truyền trực tiếp cho optimizer, bỏ sót lr khai báo trong từng nhóm tham số mà PodNet dùng ở các session tăng dần, nên PodNet bị huấn luyện với Adam lr 0,1 (gấp 100 lần) và sụp ngay ở Session1 (OA Houston 26 %). Đã sửa; các kết quả PodNet cũ bị loại (đổi tên *.INVALID_lr_bug.json) và chạy lại. Các phương pháp khác không dùng lr theo nhóm nên không bị ảnh hưởng."]));
-children.push(bullet([b("BEEF — kết quả đáng ngờ: "), "trên Augsburg, ở giai đoạn mở rộng (expansion) độ chính xác train chỉ 12–29 % và lớp mới học rất kém (Low Plants 11,5 %, Industrial 25,9 % sau Session1), dẫn tới OA Session1 = 18 % so với 90,55 % của bài báo. Nghi vấn: loss năng lượng của BEEF (sinh mẫu bằng SGLD) hoặc lr không phù hợp với ViT/dữ liệu viễn thám. Sẽ kiểm tra riêng sau khi có đủ seed 0."]));
-children.push(bullet([b("Ours: "), "kết quả seed 0 của phương pháp đề xuất (mục 7), cách phân loại theo mã gốc (NME ở Base, fc ở các session sau). Tham số học ≈ 0,85M ở các session tăng dần."]));
+children.push(bullet([b("BEEF — kết quả đáng ngờ: "), "trên Augsburg, ở giai đoạn mở rộng (expansion) độ chính xác train chỉ 12–29 % và lớp mới học rất kém (Low Plants 11,5 %, Industrial 25,9 % sau Session1), dẫn tới OA Session1 = 18 % ở seed 0 so với 90,55 % của bài báo. Nghi vấn: loss năng lượng của BEEF (sinh mẫu bằng SGLD) hoặc lr không phù hợp với ViT/dữ liệu viễn thám. Với 3 seed, hiện tượng này phụ thuộc mạnh vào seed (OA Session1 khoảng 18 / 44 / 79 % cho seed 0 / 1 / 2), cần kiểm tra riêng."]));
+children.push(bullet([b("Ours: "), "kết quả 3 seed của phương pháp đề xuất (mục 7), cách phân loại theo mã gốc (NME ở Base, fc ở các session sau). Tham số học ≈ 0,85M ở các session tăng dần."]));
 if (pilotSgd) {
   const paF = path.join(BASELINE_DIR, "icarl_adam_e1_houston_seed0.json"); // same batch 128 as the SGD pilot
   const pa = fs.existsSync(paF) ? JSON.parse(fs.readFileSync(paF)) : null;
@@ -446,7 +456,7 @@ const part1b = children.splice(0);
 
 children.push(h2("6.2. Bảng kiểu Table IV"));
 children.push(p("Bảng kết quả tái lập duy nhất của mục này (không kèm số liệu bài báo). Các bảng đối chiếu với bài báo và kết quả theo NME nằm ở Phụ lục A."));
-children.push(caption(`Kết quả tái lập trên ba bộ dữ liệu, seed ${T4_SEED}, phân loại bằng fc (APD / OA / AA / Kappa)`, "cùng bố cục Table IV"));
+children.push(caption(`Kết quả tái lập trên ba bộ dữ liệu, trung bình ± độ lệch chuẩn qua 3 seed, phân loại bằng fc (APD / OA / AA / Kappa)`, "cùng bố cục Table IV"));
 children.push(t4Table((m, ds, s) => reproCell(m, ds, s), { params: paramsRepro }));
 const buildT4Appendix = () => {
   const out = [];
@@ -456,10 +466,10 @@ const buildT4Appendix = () => {
   out.push(caption("Số liệu của bài báo (chép lại từ Table IV)", "Table IV"));
   out.push(t4Table(paperCell, { params: paramsPaper }));
   out.push(new Paragraph({ spacing: { after: 120 }, children: [] }));
-  out.push(caption("Chênh lệch tái lập − bài báo (điểm %; APD: số dương = quên nhiều hơn bài báo)", "so với Table IV"));
+  out.push(caption("Chênh lệch tái lập (trung bình 3 seed) − bài báo (điểm %; APD: số dương = quên nhiều hơn bài báo)", "so với Table IV"));
   out.push(t4Table(diffCell, { params: () => "", signed: true, bold: false }));
   out.push(new Paragraph({ spacing: { after: 120 }, children: [] }));
-  out.push(caption(`Kết quả tái lập, seed ${T4_SEED}, phân loại bằng NME (LwF không lưu exemplar nên không có NME; APD theo NME của Ours chưa có vì các lần chạy chính được làm trước khi ghi chỉ số này — sẽ bổ sung khi chạy lại --eval nme)`, "cùng bố cục Table IV — giả định bài báo dùng NME"));
+  out.push(caption(`Kết quả tái lập, trung bình ± độ lệch chuẩn qua 3 seed, phân loại bằng NME (LwF không lưu exemplar nên không có NME; APD theo NME của Ours chưa có vì các lần chạy chính được làm trước khi ghi chỉ số này — sẽ bổ sung khi chạy lại --eval nme)`, "cùng bố cục Table IV — giả định bài báo dùng NME"));
   out.push(t4Table((m, ds, s) => reproCell(m, ds, s, "nme"), { params: paramsRepro }));
   return out;
 };
@@ -708,23 +718,34 @@ if (origRuns.length) children.push(bullet([b("Mã gốc nguyên trạng "), `cho
 children.push(bullet([b("Kết luận tạm thời: "), "mã công khai không phải là cấu hình đã tạo ra Table IV. Sau khi đưa về đúng mô tả của bài báo và sửa lỗi optimizer, kết quả khớp ở các session đầu nhưng vẫn lệch ở các session cuối. Những yếu tố bài báo không công bố (epoch, lr, trọng số loss ở session tăng dần; cách phân loại khi đánh giá) là nghi vấn chính."]));
 
 {
-  // baseline observations (seed 0, batch 32); numbers read from the result files
-  const last = (m, ds) => { const r = baselineRun(m, ds); return r ? r.sessions[r.sessions.length - 1] : null; };
+  // baseline observations (batch 32, mean over seeds); numbers read from the result files
+  const last = (m, ds) => {
+    const rs = baselineRuns(m, ds); if (!rs.length) return null;
+    const L = rs.map((r) => r.sessions[r.sessions.length - 1]);
+    const nm = L.map((x) => x.nme && x.nme.OA).filter((v) => typeof v === "number");
+    return { OA: mean(L.map((x) => x.OA)), nme: nm.length ? { OA: mean(nm) } : null };
+  };
   const sOA = (x, k = "OA") => (x ? x[k].toFixed(2) : "…");
   const nOA = (x) => (x && x.nme && x.nme.OA != null ? x.nme.OA.toFixed(2) : "…");
   const pl = (m, ds) => { const a = PAPER_T4[m][ds]; return a[a.length - 1].OA.toFixed(2); };
-  children.push(h2("Baseline (mục 6, seed 0, batch 32)"));
-  children.push(bullet([b("LwF và WA "), `khớp bài báo tốt nhất: OA session cuối trên Houston LwF ${sOA(last("lwf", "houston"))} (bài báo ${pl("lwf", "houston")}), WA ${sOA(last("wa", "houston"))} (bài báo ${pl("wa", "houston")}); trên Augsburg WA ${sOA(last("wa", "augsburg"))} (bài báo ${pl("wa", "augsburg")}).`]));
+  children.push(h2("Baseline (mục 6, batch 32, trung bình 3 seed)"));
+  const sessM = (m, ds, i, k = "OA") => { const rs = baselineRuns(m, ds); return rs.length ? mean(rs.map((r) => r.sessions[i][k])) : null; };
+  const perSeed = (m, ds, i, k = "OA", dg = 1) => baselineRuns(m, ds).map((r) => r.sessions[i][k].toFixed(dg)).join(" / ");
+  const nL = (ds) => dsByKey[ds].paper.length - 1;
+  const gapL = (m, ds) => { const v = last(m, ds); if (!v) return "…"; const g = v.OA - PAPER_T4[m][ds][nL(ds)].OA; return `${g > 0 ? "+" : ""}${g.toFixed(1)}`; };
+  const f1 = (x) => (x === null ? "…" : x.toFixed(1));
+  children.push(p("Các nhận xét dưới đây dùng OA trung bình 3 seed (phân loại bằng fc, trừ khi ghi NME) và so với session cuối của Table IV."));
+  children.push(bullet([b("LwF "), `khớp bài báo tốt nhất: OA session cuối Houston ${sOA(last("lwf", "houston"))} (bài báo ${pl("lwf", "houston")}), MUUFL ${sOA(last("lwf", "muufl"))} (${pl("lwf", "muufl")}), Augsburg ${sOA(last("lwf", "augsburg"))} (${pl("lwf", "augsburg")}).`]));
+  children.push(bullet([b("WA "), `cao hơn bài báo trên Houston (${sOA(last("wa", "houston"))} so với ${pl("wa", "houston")}, ${gapL("wa", "houston")} điểm) và Augsburg (${sOA(last("wa", "augsburg"))} so với ${pl("wa", "augsburg")}), nhưng trên MUUFL thấp hơn nhiều khi dùng fc (${sOA(last("wa", "muufl"))} so với ${pl("wa", "muufl")}); dùng NME thì đạt ${nOA(last("wa", "muufl"))}.`]));
   children.push(bullet([b("FOSTER "), `chỉ khớp bài báo khi đánh giá bằng NME: OA session cuối trên Houston fc ${sOA(last("foster", "houston"))} / NME ${nOA(last("foster", "houston"))} so với ${pl("foster", "houston")} của bài báo; trên Augsburg fc ${sOA(last("foster", "augsburg"))} / NME ${nOA(last("foster", "augsburg"))} so với ${pl("foster", "augsburg")}. Với FOSTER, mạng teacher sau mỗi session gần như không quên lớp cũ (APD ≈ 0) nhưng lớp fc phân loại kém lớp mới. Đây là dấu hiệu bài báo có thể đã dùng NME, ít nhất cho FOSTER.`]));
-  children.push(bullet([b("PodNet "), `(sau khi sửa lỗi lr) cao hơn bài báo trên Houston: OA session cuối ${sOA(last("podnet", "houston"))} so với ${pl("podnet", "houston")}. Trên Augsburg OA/Kappa các session tăng dần cao hơn nhưng AA thấp hơn bài báo, và session base thấp hơn ~10 điểm (bộ phân loại cosine nhiều proxy của PodNet học kém hơn trên 450 mẫu).`]));
-  children.push(bullet([b("iCaRL "), `khớp bài báo ở Base và Session1 trên Houston nhưng quên đột ngột ở Session2 (APD 0,64), OA session cuối ${sOA(last("icarl", "houston"))} (NME ${nOA(last("icarl", "houston"))}) so với ${pl("icarl", "houston")}. Trên Augsburg khá sát bài báo.`]));
-  children.push(bullet([b("BEEF "), "trên Augsburg học lớp mới rất kém ở giai đoạn mở rộng (xem mục 6.1); trên MUUFL Session1 bình thường. Cần kiểm tra thêm trước khi kết luận."]));
+  children.push(bullet([b("PodNet "), `(sau khi sửa lỗi lr) cao hơn bài báo ở session cuối trên Houston (${sOA(last("podnet", "houston"))} so với ${pl("podnet", "houston")}) và MUUFL (${sOA(last("podnet", "muufl"))} so với ${pl("podnet", "muufl")}). Trên Augsburg OA session cuối cao hơn (${sOA(last("podnet", "augsburg"))} so với ${pl("podnet", "augsburg")}) nhưng AA thấp hơn (${f1(sessM("podnet", "augsburg", nL("augsburg"), "AA"))} so với ${PAPER_T4.podnet.augsburg[nL("augsburg")].AA.toFixed(2)}), và session base thấp hơn ${f1(PAPER_T4.podnet.augsburg[0].OA - sessM("podnet", "augsburg", 0))} điểm (bộ phân loại cosine nhiều proxy của PodNet học kém hơn trên 450 mẫu).`]));
+  children.push(bullet([b("iCaRL "), `khớp bài báo ở Base và Session1 trên Houston nhưng quên đột ngột ở Session2, mức quên rất khác nhau giữa các seed (APD Session2 theo seed 0/1/2: ${perSeed("icarl", "houston", 2, "APD", 2)}); OA session cuối ${sOA(last("icarl", "houston"))} (NME ${nOA(last("icarl", "houston"))}) so với ${pl("icarl", "houston")}. Trên MUUFL thấp hơn bài báo nhiều khi dùng fc (${sOA(last("icarl", "muufl"))} so với ${pl("icarl", "muufl")}; NME ${nOA(last("icarl", "muufl"))}). Trên Augsburg khá sát bài báo (${sOA(last("icarl", "augsburg"))} so với ${pl("icarl", "augsburg")}).`]));
+  children.push(bullet([b("BEEF "), `cao hơn bài báo nhiều ở session cuối trên Houston (${sOA(last("beef", "houston"))} so với ${pl("beef", "houston")}) và MUUFL (${sOA(last("beef", "muufl"))} so với ${pl("beef", "muufl")}). Trên Augsburg rất không ổn định: OA Session1 theo seed 0/1/2 là ${perSeed("beef", "augsburg", 1)} (bài báo ${PAPER_T4.beef.augsburg[1].OA.toFixed(2)}), do giai đoạn mở rộng học lớp mới kém ở một số seed (xem mục 6.1).`]));
   children.push(bullet([b("Lưu ý chung: "), "session base của LwF, iCaRL và WA giống hệt nhau vì cùng seed và cùng huấn luyện bằng cross-entropy; trong bài báo các giá trị này khác nhau (ví dụ Augsburg 84,32–93,65), nên nhiều khả năng mỗi baseline được chạy với seed hoặc cấu hình khác nhau. Trên Augsburg, OA bị chi phối bởi Low Plants và Residential (≈ 73 % tập test), nên AA và APD phản ánh khả năng chống quên tốt hơn OA."]));
 }
 // 8
 children.push(h1("9. Việc tiếp theo"));
-children.push(numbered("Chạy seed 1–2 cho sáu baseline trên cả ba bộ dữ liệu (seed 0 đã đủ 18/18 lượt) để có trung bình ± độ lệch chuẩn như phương pháp đề xuất."));
-children.push(numbered("Kiểm tra riêng BEEF trên Augsburg (giai đoạn mở rộng học lớp mới rất kém, độ chính xác train 12–29 %) và FOSTER (chỉ khớp bài báo khi đánh giá bằng NME)."));
+children.push(numbered("Kiểm tra riêng BEEF trên Augsburg (giai đoạn mở rộng học lớp mới rất kém ở một số seed; OA Session1 dao động 18–79 % giữa 3 seed) và FOSTER (chỉ khớp bài báo khi đánh giá bằng NME)."));
 children.push(numbered("Mở rộng phân tích phép chia DFC (mục 7.5): chạy các baseline trên phép chia DFC của Houston để xem mức giảm OA khoảng 5 điểm có xảy ra với mọi phương pháp hay chỉ với BiCM-Prompt."));
 children.push(numbered("DualPrompt và Adam-adapter (Table V)."));
 children.push(numbered("Ablation thành phần (Table VI) và các phân tích khác: top-k, độ dài prompt, prompt đơn modality, dung lượng bộ nhớ, thứ tự lớp."));
